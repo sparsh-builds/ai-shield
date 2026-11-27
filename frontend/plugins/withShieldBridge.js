@@ -174,7 +174,9 @@ import android.graphics.Typeface
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.Gravity
@@ -205,6 +207,10 @@ class FloatingBubbleService : Service() {
 
     private val BACKEND_URL = "https://ai-shield-backend-6o9v.onrender.com"
     private var resultCard: View? = null
+
+    private val autoDismissHandler = Handler(Looper.getMainLooper())
+    private var dismissRunnable: Runnable? = null
+    private val autoDismissDelayMs = 5000L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -366,7 +372,7 @@ class FloatingBubbleService : Service() {
         try {
             val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 95)
             tg.startTone(toneType, durationMs)
-            android.os.Handler(mainLooper).postDelayed({ tg.release() }, (durationMs + 100).toLong())
+            Handler(mainLooper).postDelayed({ tg.release() }, (durationMs + 100).toLong())
         } catch (_: Exception) {}
     }
 
@@ -402,7 +408,6 @@ class FloatingBubbleService : Service() {
 
         val badgeView = TextView(this).apply {
             text = badge
-            // Black text on amber keeps the contrast readable.
             setTextColor(if (score in 35..69) Color.BLACK else Color.WHITE)
             setBackgroundColor(badgeColor)
             setTypeface(null, Typeface.BOLD)
@@ -476,13 +481,29 @@ class FloatingBubbleService : Service() {
         try {
             windowManager.addView(card, params)
             resultCard = card
+            scheduleAutoDismiss()
         } catch (_: Exception) {
             resultCard = null
+            cancelAutoDismiss()
         }
     }
 
-    // Result card stays until the user taps CLOSE (or a new scan replaces it).
+    private fun scheduleAutoDismiss(delayMs: Long = autoDismissDelayMs) {
+        cancelAutoDismiss()
+        val runnable = Runnable {
+            removeResultCard()
+        }
+        dismissRunnable = runnable
+        autoDismissHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelAutoDismiss() {
+        dismissRunnable?.let { autoDismissHandler.removeCallbacks(it) }
+        dismissRunnable = null
+    }
+
     private fun removeResultCard() {
+        cancelAutoDismiss()
         resultCard?.let { card ->
             try {
                 windowManager.removeView(card)
@@ -495,6 +516,8 @@ class FloatingBubbleService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         serviceScope.cancel()
+        cancelAutoDismiss()
+        autoDismissHandler.removeCallbacksAndMessages(null)
         removeResultCard()
         if (::bubbleView.isInitialized) windowManager.removeView(bubbleView)
     }
@@ -1061,3 +1084,6 @@ class VishingMonitorService : Service() {
 
   return config;
 };
+```[cite: 6, 7]
+
+Dono files update karke APK build kar lo—ab result card 5 seconds baad apne aap dismiss ho jayega, aur agar pehle hi `CLOSE` daba diya ya naya scan aaya toh timer clean tarike se reset/cancel ho jayega[cite: 6, 7].
