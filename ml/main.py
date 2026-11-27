@@ -3,7 +3,7 @@ import os
 import re
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import joblib
 from fastapi import FastAPI, HTTPException
@@ -49,7 +49,7 @@ async def lifespan(app: FastAPI):
     artifacts.clear()
 
 
-app = FastAPI(title="AI Shield ML Engine", version="3.0.1", lifespan=lifespan)
+app = FastAPI(title="AI Shield Omni-Channel ML Engine", version="4.1.0", lifespan=lifespan)
 
 raw_origins = os.getenv("ALLOWED_ORIGINS", "*").strip()
 ALLOWED_ORIGINS = ["*"] if raw_origins == "*" else [o.strip() for o in raw_origins.split(",") if o.strip()]
@@ -62,7 +62,45 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ----------------- SENDER SPOOFING ENGINE -----------------
+# ----------------- GMAIL / MESSAGING UI NOISE STRIPPER -----------------
+GMAIL_SPAM_BANNER_REGEX = re.compile(
+    r"why is this message in spam\??|this message is similar to messages that were identified as spam in the past\.?",
+    re.IGNORECASE,
+)
+
+UI_NOISE_PATTERNS = [
+    r"why is this message in spam\??",
+    r"this message is similar to messages that were identified as spam in the past\.?",
+    r"\breport as not spam\b",
+    r"\bscraped screen content\b",
+    r"\btype a message\b",
+    r"\bforwarded many times\b",
+    r"\bforwarded\b",
+    r"\bto me\b",
+]
+
+
+def strip_app_ui_noise(text: str) -> tuple[str, bool]:
+    raw = text or ""
+    has_gmail_spam_banner = bool(GMAIL_SPAM_BANNER_REGEX.search(raw))
+    cleaned = raw
+    for pat in UI_NOISE_PATTERNS:
+        cleaned = re.sub(pat, " ", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip(), has_gmail_spam_banner
+
+
+# ----------------- ADVERSARIAL OBFUSCATION NORMALIZER -----------------
+def normalize_adversarial_text(text: str) -> str:
+    cleaned = re.sub(r"[\u200b-\u200f\ufeff]", "", text or "")
+    cleaned = re.sub(
+        r"\b([a-zA-Z])[\.\-\*_]([a-zA-Z])[\.\-\*_]([a-zA-Z])\b",
+        r"\1\2\3",
+        cleaned,
+    )
+    return cleaned
+
+
+# ----------------- SENDER SPOOFING & OFFICIAL DOMAIN GUARD -----------------
 PROTECTED_BRANDS = {
     "google": ["google.com", "gmail.com"],
     "microsoft": ["microsoft.com", "outlook.com", "office.com"],
@@ -77,18 +115,27 @@ PROTECTED_BRANDS = {
     "phonepe": ["phonepe.com"],
 }
 
+ALL_OFFICIAL_DOMAINS = {d for domains in PROTECTED_BRANDS.values() for d in domains}
+
 
 def extract_sender_domain(sender_raw: str) -> str:
     match = re.search(r"[\w\.-]+@([\w\.-]+)", (sender_raw or "").lower())
     return match.group(1) if match else ""
 
 
-def inspect_sender_spoofing(sender_raw: str) -> tuple[float, List[str]]:
+def is_verified_official_domain(domain: str) -> bool:
+    if not domain:
+        return False
+    return any(domain == d or domain.endswith("." + d) for d in ALL_OFFICIAL_DOMAINS)
+
+
+def inspect_sender_spoofing(sender_raw: str) -> tuple[float, List[str], bool]:
     sender_lower = (sender_raw or "").lower().strip()
     if not sender_lower:
-        return 0.0, []
+        return 0.0, [], False
 
     actual_domain = extract_sender_domain(sender_lower)
+    verified_official = is_verified_official_domain(actual_domain)
 
     reasons = []
     penalty = 0.0
@@ -101,16 +148,20 @@ def inspect_sender_spoofing(sender_raw: str) -> tuple[float, List[str]]:
                     f"Brand Spoofing: '{brand.capitalize()}' claimed from unverified domain '{actual_domain}'"
                 )
                 break
-    return penalty, reasons
+    return penalty, reasons, verified_official
 
 
-# ----------------- SAFE URL HEURISTIC ENGINE -----------------
+# ----------------- FULL-HOSTNAME URL & UPI QR ("QUISHING") ENGINE -----------------
 URL_REGEX = re.compile(
-    r"(?:https?://)?(?:www\.)?(?:\d{1,3}(?:\.\d{1,3}){3}|bit\.ly|tinyurl\.com|t\.co|goo\.gl|is\.gd|cutt\.ly|ow\.ly|[a-zA-Z0-9-]+\.(?:com|in|xyz|top|click|tk|ml|ga|cf|gq|work|zip|net|org|co\.in))(?:/[^\s<>\"')]*)?",
+    r"(?:https?://)?(?:www\.)?(?:\d{1,3}(?:\.\d{1,3}){3}|(?:[a-zA-Z0-9-]+\.)+(?:co\.in|co\.uk|gov\.in|com|in|xyz|top|click|tk|ml|ga|cf|gq|work|zip|net|org|info|site|online|ly|co|gl|gd|edu)(?![a-zA-Z0-9_-]))(?:/[^\s<>\"')]*)?",
     re.IGNORECASE,
 )
+UPI_URI_REGEX = re.compile(r"upi://pay\?[^\s<>\"']+", re.IGNORECASE)
 KNOWN_SHORTENERS = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "is.gd", "cutt.ly", "ow.ly"}
-SUSPICIOUS_TLDS = (".xyz", ".top", ".click", ".tk", ".ml", ".ga", ".cf", ".gq", ".work", ".zip", ".surf", ".monster")
+SUSPICIOUS_TLDS = (
+    ".xyz", ".top", ".click", ".tk", ".ml", ".ga", ".cf", ".gq",
+    ".work", ".zip", ".surf", ".monster", ".info", ".site", ".online"
+)
 
 
 def _normalize_hostname(raw_host: str) -> str:
@@ -125,11 +176,42 @@ def _normalize_hostname(raw_host: str) -> str:
 
 def analyze_urls(text: str, external_urls: Optional[List[str]] = None):
     candidates: List[str] = list(URL_REGEX.findall(text))
+    upi_matches: List[str] = list(UPI_URI_REGEX.findall(text))
     if external_urls:
-        candidates.extend(external_urls[:MAX_URLS_PER_REQUEST])
+        for u in external_urls[:MAX_URLS_PER_REQUEST]:
+            if isinstance(u, str) and u.lower().startswith("upi://"):
+                upi_matches.append(u)
+            else:
+                candidates.append(u)
 
     seen_domains = set()
     reports = []
+
+    for upi_raw in upi_matches:
+        parsed_upi = urlparse(upi_raw)
+        qs = parse_qs(parsed_upi.query)
+        pa = (qs.get("pa", [""])[0]).lower()
+        am = qs.get("am", [""])[0]
+        if not pa or pa in seen_domains:
+            continue
+        seen_domains.add(pa)
+        score = 45
+        indicators = [f"Direct UPI payment request to VPA '{pa}'"]
+        if am:
+            score += 20
+            indicators.append(f"Pre-filled debit amount (INR {am}) embedded in QR/URI")
+        if any(k in pa for k in ("refund", "prize", "kyc", "support", "helpdesk", "cashback")):
+            score += 30
+            indicators.append("Deceptive refund/support keyword inside UPI VPA handle")
+        norm_score = min(100, score)
+        level = "CRITICAL" if norm_score >= 70 else "WARNING"
+        reports.append({
+            "url": upi_raw[:120],
+            "hostname": pa,
+            "riskScore": norm_score,
+            "threatLevel": level,
+            "indicators": indicators,
+        })
 
     for raw in candidates:
         if not isinstance(raw, str):
@@ -188,16 +270,38 @@ def analyze_urls(text: str, external_urls: Optional[List[str]] = None):
     return reports, worst_ratio
 
 
-# ----------------- INTENT & SOCIAL ENGINEERING RULES -----------------
+# ----------------- MULTI-CHANNEL INTENT & SOCIAL ENGINEERING RULES -----------------
 INTENT_RULES = [
-    (r"\b(kyc|pan card|aadhaar|account blocked|account suspended|verify your account|reactivate)\b", 0.35,
-     "Account/KYC suspension pressure"),
-    (r"\b(share otp|enter otp|send otp|pin|password|cvv|card number)\b", 0.40,
-     "Asks for OTP / credentials"),
-    (r"\b(you have won|you won|claim your prize|lottery winner|jackpot|cash reward|claim free gift)\b", 0.30,
-     "Unsolicited prize / reward lure"),
-    (r"\b(save the internet settings|install apk|download apk|allow unknown sources)\b", 0.35,
-     "Asks to install an APK / change settings"),
+    (
+        r"\b(kyc|pan card|aadhaar|account blocked|account suspended|verify your account|reactivate)\b",
+        0.35,
+        "Account/KYC suspension pressure",
+    ),
+    (
+        r"(?:\b(?:share|enter|send|tell(?:\s+me)?)\s+(?:your\s+)?)?\b(otp|upi\s+pin|password|cvv|card\s+number)\b",
+        0.45,
+        "Asks for OTP / UPI PIN / credentials",
+    ),
+    (
+        r"\b(you have won|you won|claim your prize|lottery winner|jackpot|cash reward|claim free gift)\b",
+        0.30,
+        "Unsolicited prize / reward lure",
+    ),
+    (
+        r"\b(save the internet settings|install apk|download apk|allow unknown sources|anydesk|teamviewer|screen share)\b",
+        0.40,
+        "Remote-access / APK side-loading prompt",
+    ),
+    (
+        r"\b(digital arrest|cyber crime|mumbai police|cbi|trai|customs seized|illegal parcel|narcotics|arrest warrant)\b",
+        0.45,
+        "Law-enforcement / Digital Arrest coercion",
+    ),
+    (
+        r"\b(like videos and earn|youtube task|telegram task|prepaid task|part time job.*daily|review and earn)\b",
+        0.35,
+        "Messaging task-scam / prepaid job lure",
+    ),
 ]
 
 
@@ -209,7 +313,7 @@ def analyze_intent_rules(text_lower: str) -> tuple[float, List[str]]:
         if match:
             boost += weight
             triggers.append(f"{label} (matched '{match.group(0)}')")
-    return min(0.60, boost), triggers
+    return min(0.65, boost), triggers
 
 
 # ----------------- MESSAGE-SPECIFIC REASONS -----------------
@@ -221,13 +325,17 @@ def build_reasons(
     ml_prob: float,
     sender_domain: str,
     benign_event: bool,
+    verified_official: bool,
+    channel_notes: Optional[List[str]] = None,
 ) -> List[str]:
     reasons: List[str] = []
 
     if tier == "LOW":
+        if verified_official and sender_domain:
+            reasons.append(f"Verified official domain '{sender_domain}' with no suspicious links or credential pressure")
         if benign_event:
             reasons.append("Event/newsletter wording with no risky links, sender or credential requests")
-        if sender_domain:
+        if sender_domain and not verified_official:
             reasons.append(f"Sender domain '{sender_domain}' does not match any protected brand")
         if sorted_urls:
             hosts = ", ".join(u["hostname"] for u in sorted_urls[:3])
@@ -235,25 +343,27 @@ def build_reasons(
         else:
             reasons.append("No links found in the message")
         if not rule_reasons:
-            reasons.append("No OTP, KYC, prize or APK-install pressure found")
+            reasons.append("No OTP, KYC, Digital Arrest, or APK-install pressure found")
         if ml_prob < 0.25:
             reasons.append(f"Text classifier scored it low ({int(ml_prob * 100)}% scam probability)")
         return list(dict.fromkeys(reasons))[:MAX_REASONS]
 
     reasons.extend(sender_reasons)
+    if channel_notes:
+        reasons.extend(channel_notes)
     if sorted_urls and sorted_urls[0]["riskScore"] > 0:
         worst = sorted_urls[0]
         reasons.append(f"{worst['indicators'][0]} — link '{worst['url']}'")
         reasons.extend(f"{ind} — link '{worst['url']}'" for ind in worst["indicators"][1:])
     reasons.extend(rule_reasons)
-    if ml_prob >= 0.65:
+    if ml_prob >= 0.65 and len(reasons) < MAX_REASONS:
         reasons.append(f"Text classifier flags social-engineering wording ({int(ml_prob * 100)}% confidence)")
     if not reasons:
-        reasons.append("Overall text pattern is unusual; verify the sender before opening any link")
+        reasons.append("Overall pattern is unusual; verify the sender/caller independently")
     return list(dict.fromkeys(reasons))[:MAX_REASONS]
 
 
-# ----------------- FUSION FORMULATION (ZERO CONTRADICTION) -----------------
+# ----------------- FUSION FORMULATION -----------------
 def fuse_signals(
     item_id: str,
     text: str,
@@ -265,25 +375,54 @@ def fuse_signals(
     model_ver: str,
     extra_fields: Optional[Dict[str, Any]] = None,
     sender_domain: str = "",
+    verified_official: bool = False,
+    channel_boost: float = 0.0,
+    channel_notes: Optional[List[str]] = None,
+    category_override: Optional[str] = None,
 ):
-    text_lower = text.lower()
+    normalized = normalize_adversarial_text(text)
+    text_lower = normalized.lower()
     rule_boost, rule_reasons = analyze_intent_rules(text_lower)
-    is_benign_event = bool(re.search(r"\b(hackathon|workshop|techfest|grand finale|problem statement|registration)\b", text_lower))
+    is_benign_event = bool(
+        re.search(r"\b(hackathon|workshop|techfest|grand finale|problem statement|registration)\b", text_lower)
+    )
 
-    composite = (ml_prob * 45.0) + (worst_url_ratio * 35.0) + (sender_penalty * 20.0) + (rule_boost * 40.0)
+    composite = (
+        (ml_prob * 45.0)
+        + (worst_url_ratio * 35.0)
+        + (sender_penalty * 20.0)
+        + (rule_boost * 40.0)
+        + (channel_boost * 100.0)
+    )
 
     if (worst_url_ratio >= 0.55 or sender_penalty >= 0.50) and (ml_prob >= 0.25 or rule_boost >= 0.25):
         composite = max(composite, 84.0)
-    elif worst_url_ratio >= 0.40 and rule_boost >= 0.25:
+    elif category_override == "VISHING" and rule_boost >= 0.40:
+        composite = max(composite, 82.0)
+    elif (worst_url_ratio >= 0.40 or rule_boost >= 0.40) and (ml_prob >= 0.25 or rule_boost >= 0.35):
         composite = max(composite, 72.0)
+    elif rule_boost >= 0.35 and ml_prob >= 0.70:
+        composite = max(composite, 75.0)
 
-    if is_benign_event and worst_url_ratio == 0.0 and sender_penalty == 0.0 and rule_boost == 0.0:
+    if verified_official and worst_url_ratio == 0.0 and sender_penalty == 0.0 and rule_boost == 0.0:
+        composite = min(composite, 18.0)
+
+    if (
+        is_benign_event
+        and worst_url_ratio == 0.0
+        and sender_penalty == 0.0
+        and rule_boost == 0.0
+        and channel_boost == 0.0
+    ):
         composite = min(composite, 24.0)
 
     final_score = int(round(max(1.0, min(99.0, composite))))
 
     tier = "HIGH" if final_score >= 70 else ("MEDIUM" if final_score >= 35 else "LOW")
-    category = "PHISHING" if tier == "HIGH" else ("SUSPICIOUS" if tier == "MEDIUM" else "SAFE")
+    if tier == "HIGH" and category_override:
+        category = category_override
+    else:
+        category = "PHISHING" if tier == "HIGH" else ("SUSPICIOUS" if tier == "MEDIUM" else "SAFE")
 
     ordered_reasons = build_reasons(
         tier=tier,
@@ -293,6 +432,8 @@ def fuse_signals(
         ml_prob=ml_prob,
         sender_domain=sender_domain,
         benign_event=is_benign_event and final_score <= 24,
+        verified_official=verified_official,
+        channel_notes=channel_notes,
     )
 
     result: Dict[str, Any] = {
@@ -311,6 +452,7 @@ def fuse_signals(
     return result
 
 
+# ----------------- REQUEST SCHEMAS -----------------
 class EmailRequest(BaseModel):
     id: Optional[str] = Field(default="msg_001", max_length=128)
     subject: Optional[str] = Field(default="", max_length=2000)
@@ -324,16 +466,33 @@ class SMSRequest(BaseModel):
     text: str = Field(min_length=1, max_length=SMS_MAX_CHARS)
 
 
+class MessagingRequest(BaseModel):
+    id: Optional[str] = Field(default="chat_001", max_length=128)
+    platform: Optional[str] = Field(default="WHATSAPP", max_length=32)
+    sender: Optional[str] = Field(default="", max_length=200)
+    text: str = Field(min_length=1, max_length=SMS_MAX_CHARS)
+    isForwarded: Optional[bool] = Field(default=False)
+    urls: Optional[List[str]] = Field(default_factory=list, max_length=MAX_URLS_PER_REQUEST)
+
+
+class VishingRequest(BaseModel):
+    id: Optional[str] = Field(default="call_001", max_length=128)
+    transcript: str = Field(min_length=1, max_length=SMS_MAX_CHARS)
+    callerNumber: Optional[str] = Field(default="", max_length=64)
+
+
 class BatchEmailRequest(BaseModel):
     emails: List[EmailRequest] = Field(min_length=1, max_length=MAX_BATCH_SIZE)
 
 
+# ----------------- ENDPOINTS -----------------
 @app.get("/health")
 def health():
     if "email_meta" not in artifacts or "sms_meta" not in artifacts:
         raise HTTPException(status_code=503, detail="Models not loaded")
     return {
         "status": "OPERATIONAL",
+        "version": "4.1.0",
         "models": [artifacts["email_meta"]["model_version"], artifacts["sms_meta"]["model_version"]],
     }
 
@@ -343,7 +502,9 @@ def predict_email(req: EmailRequest):
     if "email_vectorizer" not in artifacts or "email_model" not in artifacts:
         raise HTTPException(status_code=503, detail="Email model unavailable")
 
-    raw_full = f"{req.subject or ''} {req.body or ''}".strip()
+    raw_joined = f"{req.subject or ''} {req.body or ''}".strip()
+    stripped_ui, has_spam_banner = strip_app_ui_noise(raw_joined)
+    raw_full = normalize_adversarial_text(stripped_ui)
     cleaned = clean_text(raw_full)[:EMAIL_MAX_CHARS]
     if not cleaned:
         raise HTTPException(status_code=422, detail="Text empty")
@@ -351,7 +512,10 @@ def predict_email(req: EmailRequest):
     vec = artifacts["email_vectorizer"].transform([cleaned])
     ml_prob = float(artifacts["email_model"].predict_proba(vec)[0, 1])
     sorted_urls, worst_ratio = analyze_urls(raw_full, req.urls or [])
-    s_pen, s_reasons = inspect_sender_spoofing(req.sender or "")
+    s_pen, s_reasons, verified_official = inspect_sender_spoofing(req.sender or "")
+
+    channel_boost = 0.22 if has_spam_banner else 0.0
+    channel_notes = ["Mail client already quarantined thread in Spam folder"] if has_spam_banner else []
 
     return fuse_signals(
         req.id or "msg_001",
@@ -363,6 +527,9 @@ def predict_email(req: EmailRequest):
         s_reasons,
         artifacts["email_meta"]["model_version"],
         sender_domain=extract_sender_domain(req.sender or ""),
+        verified_official=verified_official,
+        channel_boost=channel_boost,
+        channel_notes=channel_notes,
     )
 
 
@@ -371,14 +538,16 @@ def predict_sms(req: SMSRequest):
     if "sms_vectorizer" not in artifacts or "sms_model" not in artifacts:
         raise HTTPException(status_code=503, detail="SMS model unavailable")
 
-    cleaned = clean_text(req.text)[:SMS_MAX_CHARS]
+    stripped_ui, _ = strip_app_ui_noise(req.text)
+    normalized = normalize_adversarial_text(stripped_ui)
+    cleaned = clean_text(normalized)[:SMS_MAX_CHARS]
     if not cleaned:
         raise HTTPException(status_code=422, detail="SMS empty")
 
     vec = artifacts["sms_vectorizer"].transform([cleaned])
     proba = artifacts["sms_model"].predict_proba(vec)[0]
     scam_prob, sms_sub_category = decide(proba)
-    sorted_urls, worst_ratio = analyze_urls(req.text)
+    sorted_urls, worst_ratio = analyze_urls(normalized)
 
     extra = {
         "smsClassification": sms_sub_category,
@@ -388,7 +557,7 @@ def predict_sms(req: SMSRequest):
 
     return fuse_signals(
         req.id or "sms_001",
-        req.text,
+        normalized,
         scam_prob,
         sorted_urls,
         worst_ratio,
@@ -396,6 +565,89 @@ def predict_sms(req: SMSRequest):
         [],
         artifacts["sms_meta"]["model_version"],
         extra_fields=extra,
+    )
+
+
+@app.post("/predict/message")
+def predict_message(req: MessagingRequest):
+    if "sms_vectorizer" not in artifacts or "sms_model" not in artifacts:
+        raise HTTPException(status_code=503, detail="Messaging model unavailable")
+
+    stripped_ui, _ = strip_app_ui_noise(req.text)
+    normalized = normalize_adversarial_text(stripped_ui)
+    cleaned = clean_text(normalized)[:SMS_MAX_CHARS]
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="Message empty")
+
+    vec = artifacts["sms_vectorizer"].transform([cleaned])
+    proba = artifacts["sms_model"].predict_proba(vec)[0]
+    scam_prob, _ = decide(proba)
+    sorted_urls, worst_ratio = analyze_urls(normalized, req.urls or [])
+
+    channel_boost = 0.0
+    channel_notes: List[str] = []
+    if req.isForwarded:
+        channel_boost += 0.12
+        channel_notes.append(f"Forwarded {req.platform or 'messaging'} chain indicator")
+    sender_clean = (req.sender or "").strip()
+    if sender_clean.startswith("+") and not sender_clean.startswith("+91"):
+        channel_boost += 0.18
+        channel_notes.append(f"Unsaved international sender '{sender_clean}'")
+
+    return fuse_signals(
+        req.id or "chat_001",
+        normalized,
+        scam_prob,
+        sorted_urls,
+        worst_ratio,
+        0.0,
+        [],
+        artifacts["sms_meta"]["model_version"],
+        extra_fields={"platform": (req.platform or "WHATSAPP").upper()},
+        channel_boost=channel_boost,
+        channel_notes=channel_notes,
+    )
+
+
+@app.post("/predict/vishing")
+def predict_vishing(req: VishingRequest):
+    if "sms_vectorizer" not in artifacts or "sms_model" not in artifacts:
+        raise HTTPException(status_code=503, detail="Voice vishing model unavailable")
+
+    normalized = normalize_adversarial_text(req.transcript)
+    cleaned = clean_text(normalized)[:SMS_MAX_CHARS]
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="Transcript empty")
+
+    vec = artifacts["sms_vectorizer"].transform([cleaned])
+    proba = artifacts["sms_model"].predict_proba(vec)[0]
+    scam_prob, _ = decide(proba)
+    sorted_urls, worst_ratio = analyze_urls(normalized)
+
+    channel_boost = 0.0
+    channel_notes: List[str] = []
+    caller = (req.callerNumber or "").strip()
+    if caller and caller.lower() != "unknown":
+        if caller.startswith("+") and not caller.startswith("+91"):
+            channel_boost += 0.18
+            channel_notes.append(f"International VOIP/ISD caller prefix '{caller}'")
+        elif caller.startswith("140"):
+            channel_boost += 0.10
+            channel_notes.append(f"Unverified telemarketer header '{caller}'")
+
+    return fuse_signals(
+        req.id or "call_001",
+        normalized,
+        scam_prob,
+        sorted_urls,
+        worst_ratio,
+        0.0,
+        [],
+        "vishing-v1.0",
+        extra_fields={"channel": "VOICE_CALL", "callerNumber": caller},
+        channel_boost=channel_boost,
+        channel_notes=channel_notes,
+        category_override="VISHING",
     )
 
 

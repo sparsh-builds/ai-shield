@@ -16,8 +16,8 @@ class MainApplication : Application(), ReactApplication {
       object : DefaultReactNativeHost(this) {
         override fun getPackages(): List<ReactPackage> {
           val packages = PackageList(this).packages.toMutableList()
-          // Hamara custom ShieldPackage yahan register hoga
-          packages.add(ShieldPackage())
+          // Hamara custom ShieldBridgePackage yahan register hoga
+          packages.add(ShieldBridgePackage())
           return packages
         }
 
