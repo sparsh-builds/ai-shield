@@ -1,12 +1,14 @@
 import json
 import os
 import re
+import tempfile
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import joblib
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -21,6 +23,8 @@ SMS_MAX_CHARS = 5000
 MAX_URLS_PER_REQUEST = 50
 MAX_BATCH_SIZE = 50
 MAX_REASONS = 4
+ALLOWED_AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".webm", ".aac"}
+MAX_AUDIO_BYTES = 15 * 1024 * 1024
 
 artifacts: Dict[str, Any] = {}
 
@@ -49,7 +53,7 @@ async def lifespan(app: FastAPI):
     artifacts.clear()
 
 
-app = FastAPI(title="AI Shield Omni-Channel ML Engine", version="4.1.0", lifespan=lifespan)
+app = FastAPI(title="AI Shield Omni-Channel ML Engine", version="4.2.0", lifespan=lifespan)
 
 raw_origins = os.getenv("ALLOWED_ORIGINS", "*").strip()
 ALLOWED_ORIGINS = ["*"] if raw_origins == "*" else [o.strip() for o in raw_origins.split(",") if o.strip()]
@@ -485,6 +489,69 @@ class BatchEmailRequest(BaseModel):
     emails: List[EmailRequest] = Field(min_length=1, max_length=MAX_BATCH_SIZE)
 
 
+class EntityVerifyRequest(BaseModel):
+    text: str = Field(..., min_length=3, max_length=10000)
+    sender: Optional[str] = Field(default="", max_length=300)
+    url: Optional[str] = Field(default="", max_length=1000)
+
+
+# ----------------- AUDIO & WEB VERIFICATION HELPERS -----------------
+async def _transcribe_audio_file(tmp_path: str) -> str:
+    api_key = os.getenv("OPENAI_API_KEY")
+    if api_key:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            with open(tmp_path, "rb") as f:
+                resp = await client.post(
+                    "https://api.openai.com/v1/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    files={"file": (os.path.basename(tmp_path), f)},
+                    data={"model": "whisper-1"},
+                )
+            resp.raise_for_status()
+            return resp.json().get("text", "").strip()
+
+    try:
+        from faster_whisper import WhisperModel  # type: ignore
+
+        model = WhisperModel("base", compute_type="int8")
+        segments, _ = model.transcribe(tmp_path)
+        return " ".join(seg.text.strip() for seg in segments).strip()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=501,
+            detail="Audio transcription requires OPENAI_API_KEY or faster-whisper on server.",
+        ) from exc
+
+
+async def _search_web_snippets(query: str, max_items: int = 3) -> List[Dict[str, str]]:
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            r = await client.get(
+                "https://api.duckduckgo.com/",
+                params={"q": query, "format": "json", "no_html": "1", "skip_disambig": "1"},
+            )
+            if r.status_code != 200:
+                return []
+            data = r.json()
+            out: List[Dict[str, str]] = []
+            if data.get("AbstractText"):
+                out.append({
+                    "title": data.get("Heading") or query,
+                    "snippet": data["AbstractText"],
+                    "url": data.get("AbstractURL") or "",
+                })
+            for item in data.get("RelatedTopics", [])[:max_items]:
+                if isinstance(item, dict) and item.get("Text"):
+                    out.append({
+                        "title": query,
+                        "snippet": item["Text"],
+                        "url": item.get("FirstURL") or "",
+                    })
+            return out[:max_items]
+    except Exception:
+        return []
+
+
 # ----------------- ENDPOINTS -----------------
 @app.get("/health")
 def health():
@@ -492,7 +559,7 @@ def health():
         raise HTTPException(status_code=503, detail="Models not loaded")
     return {
         "status": "OPERATIONAL",
-        "version": "4.1.0",
+        "version": "4.2.0",
         "models": [artifacts["email_meta"]["model_version"], artifacts["sms_meta"]["model_version"]],
     }
 
@@ -649,6 +716,87 @@ def predict_vishing(req: VishingRequest):
         channel_notes=channel_notes,
         category_override="VISHING",
     )
+
+
+@app.post("/predict/vishing/audio")
+async def predict_vishing_audio(
+    file: UploadFile = File(...),
+    callerNumber: str = Form(default="unknown"),
+):
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in ALLOWED_AUDIO_EXTS:
+        raise HTTPException(status_code=422, detail=f"Unsupported audio format: {ext}")
+
+    raw_bytes = await file.read()
+    if not raw_bytes or len(raw_bytes) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=422, detail="Empty or oversized audio file (max 15 MB)")
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+        tmp.write(raw_bytes)
+        tmp_path = tmp.name
+
+    try:
+        transcript = await _transcribe_audio_file(tmp_path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+    if not transcript:
+        raise HTTPException(status_code=422, detail="Could not transcribe speech from recording")
+
+    audit = predict_vishing(VishingRequest(id="audio_call", transcript=transcript, callerNumber=callerNumber))
+    audit["transcript"] = transcript
+    return audit
+
+
+@app.post("/verify/entity")
+async def verify_entity(req: EntityVerifyRequest):
+    domain = ""
+    if req.url:
+        parsed = urlparse(req.url if req.url.startswith("http") else f"https://{req.url}")
+        domain = (parsed.hostname or "").lower().removeprefix("www.")
+    elif req.sender and "@" in req.sender:
+        domain = req.sender.split("@", 1)[1].strip("> ").lower()
+
+    candidates = re.findall(r"\b([A-Z][a-zA-Z0-9&.-]+(?:\s+[A-Z][a-zA-Z0-9&.-]+){0,3})\b", req.text)
+    skip = {"Dear", "Customer", "Hello", "Sir", "Madam", "Urgent", "Alert", "Click", "Here"}
+    entity = next((c.strip() for c in candidates if c.strip() not in skip), "") or domain or "Unidentified Entity"
+
+    low = req.text.lower()
+    scam_type = "Social Engineering / Scam Check"
+    if any(w in low for w in ["otp", "pin", "cvv", "kyc", "aadhaar", "pan"]):
+        scam_type = "KYC / Credential Phishing"
+    elif any(w in low for w in ["digital arrest", "cyber crime", "police", "cbi", "trai", "parcel"]):
+        scam_type = "Authority / Digital Arrest Impersonation"
+    elif any(w in low for w in ["fee", "interview", "registration", "deposit", "refund"]):
+        scam_type = "Advance-Fee / Job-Refund Scam"
+    elif any(w in low for w in ["accident", "hospital", "emergency", "bete", "son"]):
+        scam_type = "Emergency Impersonation"
+
+    info_hits = await _search_web_snippets(f"{entity} official website")
+    fraud_hits = await _search_web_snippets(f"{entity} {scam_type} scam fraud complaint")
+    scam_hits_count = sum(
+        1 for h in fraud_hits if any(k in h["snippet"].lower() for k in ["scam", "fraud", "fake", "complaint"])
+    )
+
+    verdict = "CAUTION"
+    if scam_hits_count >= 2:
+        verdict = "HIGH_SCAM_MENTIONS"
+    elif info_hits and scam_hits_count == 0:
+        verdict = "WEB_PRESENCE_FOUND"
+
+    return {
+        "entity": entity,
+        "domain": domain,
+        "scamType": scam_type,
+        "verdict": verdict,
+        "scamMentionsCount": scam_hits_count,
+        "webEvidence": (info_hits + fraud_hits)[:4],
+        "advice": [
+            "Official website ya helpline par khud jaakar verify karein; message ke link/number par bharosa na karein.",
+            "Interview/KYC/registration fee ya OTP/UPI PIN kabhi share na karein.",
+        ],
+    }
 
 
 @app.post("/predict/email/batch")

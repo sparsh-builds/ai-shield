@@ -17,6 +17,7 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as DocumentPicker from 'expo-document-picker';
 
 const { ShieldBridge } = NativeModules;
 const BACKEND_URL = 'https://ai-shield-backend-6o9v.onrender.com';
@@ -53,6 +54,16 @@ interface HistoryItem {
   score: number;
   category: string;
   time: string;
+}
+
+interface EntityVerification {
+  entity: string;
+  domain: string;
+  scamType: string;
+  verdict: string;
+  scamMentionsCount: number;
+  webEvidence: Array<{ title: string; snippet: string; url: string }>;
+  advice: string[];
 }
 
 const PRESETS: Array<{
@@ -97,6 +108,8 @@ export default function App() {
   const [vishingActive, setVishingActive] = useState(false);
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(false);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [entityLoading, setEntityLoading] = useState(false);
 
   const [scanMode, setScanMode] = useState<ScanMode>(PRESETS[0].mode);
   const [sender, setSender] = useState(PRESETS[0].sender);
@@ -104,6 +117,7 @@ export default function App() {
   const [bodyText, setBodyText] = useState(PRESETS[0].text);
   const [guardianPhone, setGuardianPhone] = useState('');
   const [result, setResult] = useState<AuditResult | null>(null);
+  const [entityInfo, setEntityInfo] = useState<EntityVerification | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
 
   useEffect(() => {
@@ -251,7 +265,24 @@ export default function App() {
     setSender(preset.sender);
     setSubject(preset.subject);
     setBodyText(preset.text);
+    setEntityInfo(null);
     runAudit(preset.mode, preset.sender, preset.subject, preset.text, true);
+  };
+
+  const recordAuditHistory = (mode: ScanMode, textValue: string, score: number, category: string) => {
+    const nextEntry: HistoryItem = {
+      id: `${Date.now()}`,
+      mode,
+      preview: textValue.trim().slice(0, 50) + (textValue.trim().length > 50 ? '...' : ''),
+      score,
+      category,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    };
+    setHistory((prev) => {
+      const updated = [nextEntry, ...prev.slice(0, 14)];
+      persistHistory(updated);
+      return updated;
+    });
   };
 
   const runAudit = async (
@@ -303,24 +334,85 @@ export default function App() {
       setServerOnline(true);
 
       if (recordHistory) {
-        const nextEntry: HistoryItem = {
-          id: `${Date.now()}`,
-          mode,
-          preview: customBody.trim().slice(0, 50) + (customBody.trim().length > 50 ? '...' : ''),
-          score: data.riskScore,
-          category: data.category,
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        };
-        setHistory((prev) => {
-          const updated = [nextEntry, ...prev.slice(0, 14)];
-          persistHistory(updated);
-          return updated;
-        });
+        recordAuditHistory(mode, customBody, data.riskScore, data.category);
       }
     } catch (err: any) {
       Alert.alert('Engine Connection Error', err?.message || 'Unable to reach AI Shield ML Engine.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleUploadVoiceAudio = async () => {
+    const picked = await DocumentPicker.getDocumentAsync({
+      type: ['audio/*'],
+      copyToCacheDirectory: true,
+    });
+
+    if (picked.canceled || !picked.assets?.length) return;
+
+    const asset = picked.assets[0];
+    setAudioLoading(true);
+    try {
+      const formData = new FormData();
+      formData.append('callerNumber', sender.trim() || 'unknown');
+      formData.append('file', {
+        uri: asset.uri,
+        name: asset.name || 'call_recording.m4a',
+        type: asset.mimeType || 'audio/mp4',
+      } as unknown as Blob);
+
+      const response = await fetch(`${BACKEND_URL}/predict/vishing/audio`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+      const transcriptText = data.transcript || bodyText;
+      if (data.transcript) setBodyText(data.transcript);
+      setResult(data);
+      setServerOnline(true);
+      recordAuditHistory('voice', transcriptText, data.riskScore, data.category);
+    } catch (err: any) {
+      Alert.alert('Audio Audit Error', err?.message || 'Unable to process voice recording.');
+    } finally {
+      setAudioLoading(false);
+    }
+  };
+
+  const handleVerifyEntity = async () => {
+    if (!bodyText.trim()) {
+      Alert.alert('Empty Input', 'Enter message, firm name, or call transcript to verify.');
+      return;
+    }
+
+    setEntityLoading(true);
+    try {
+      const firstUrl = result?.sortedThreatUrls?.[0]?.url || '';
+      const response = await fetch(`${BACKEND_URL}/verify/entity`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: bodyText,
+          sender,
+          url: firstUrl,
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const info: EntityVerification = await response.json();
+      setEntityInfo(info);
+    } catch (err: any) {
+      Alert.alert('Entity Verification Error', err?.message || 'Unable to verify entity on web.');
+    } finally {
+      setEntityLoading(false);
     }
   };
 
@@ -431,7 +523,7 @@ export default function App() {
         {/* Risk Meter */}
         <View style={styles.gaugeCard}>
           <View style={[styles.scoreRing, { borderColor: scoreColor }]}>
-            {loading ? (
+            {loading || audioLoading ? (
               <ActivityIndicator size="large" color="#05D9E8" />
             ) : (
               <>
@@ -453,7 +545,7 @@ export default function App() {
           )}
         </View>
 
-        {/* Reasons & Threat Breakdown */}
+        {/* Reasons, Web Entity Check & Threat Breakdown */}
         {result && (
           <View style={styles.card}>
             <Text style={styles.sectionTitle}>THREAT INTELLIGENCE REPORT</Text>
@@ -475,6 +567,41 @@ export default function App() {
                     <Text style={[styles.urlBadge, { color: getScoreColor(u.riskScore) }]}>
                       {u.threatLevel} ({u.riskScore}/100)
                     </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+
+            <TouchableOpacity
+              style={[styles.secondaryBtn, { marginTop: 12 }]}
+              onPress={handleVerifyEntity}
+              disabled={entityLoading}
+            >
+              {entityLoading ? (
+                <ActivityIndicator size="small" color="#05D9E8" />
+              ) : (
+                <Text style={styles.secondaryBtnText}>VERIFY FIRM & SCAM TYPE ON WEB</Text>
+              )}
+            </TouchableOpacity>
+
+            {entityInfo && (
+              <View style={styles.urlBox}>
+                <Text style={styles.urlHeader}>
+                  WEB ENTITY CHECK • {entityInfo.entity.toUpperCase()} ({entityInfo.verdict})
+                </Text>
+                <Text style={styles.reasonText}>Scam Pattern: {entityInfo.scamType}</Text>
+                {entityInfo.domain ? (
+                  <Text style={styles.metaLine}>Domain: {entityInfo.domain}</Text>
+                ) : null}
+                {entityInfo.advice.map((tip, i) => (
+                  <Text key={i} style={[styles.reasonText, { marginTop: 6 }]}>
+                    • {tip}
+                  </Text>
+                ))}
+                {entityInfo.webEvidence.map((ev, i) => (
+                  <View key={i} style={[styles.urlItem, { flexDirection: 'column', alignItems: 'flex-start', marginTop: 6 }]}>
+                    <Text style={styles.historyMeta}>{ev.title}</Text>
+                    <Text style={styles.historyPreview}>{ev.snippet}</Text>
                   </View>
                 ))}
               </View>
@@ -522,6 +649,22 @@ export default function App() {
             ))}
           </View>
 
+          {scanMode === 'voice' && (
+            <TouchableOpacity
+              style={[styles.secondaryBtn, { marginBottom: 10, borderColor: '#05D9E8' }]}
+              onPress={handleUploadVoiceAudio}
+              disabled={audioLoading}
+            >
+              {audioLoading ? (
+                <ActivityIndicator size="small" color="#05D9E8" />
+              ) : (
+                <Text style={[styles.secondaryBtnText, { color: '#05D9E8' }]}>
+                  UPLOAD CALL RECORDING (.MP3 / .WAV / .M4A)
+                </Text>
+              )}
+            </TouchableOpacity>
+          )}
+
           {(scanMode === 'email' || scanMode === 'voice') && (
             <TextInput
               style={styles.input}
@@ -546,7 +689,7 @@ export default function App() {
             style={[styles.input, styles.textArea]}
             placeholder={
               scanMode === 'voice'
-                ? 'Paste call transcript here...'
+                ? 'Paste call transcript here or upload audio recording...'
                 : 'Paste suspicious email, SMS, or chat text here...'
             }
             placeholderTextColor="#64748B"
