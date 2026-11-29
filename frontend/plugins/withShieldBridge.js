@@ -37,7 +37,7 @@ module.exports = function withShieldBridge(config) {
       fs.writeFileSync(
         path.join(xmlDir, 'accessibility_service_config.xml'),
         `<?xml version="1.0" encoding="utf-8"?>
-<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+<accessibility-service xmlns:android="[http://schemas.android.com/apk/res/android](http://schemas.android.com/apk/res/android)"
     android:description="@string/accessibility_service_description"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
@@ -139,18 +139,15 @@ class ShieldAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Keep contentDescription too when it differs from the visible text.
         if (!descStr.isNullOrEmpty() && descStr != textStr && descStr.length > 4) {
             collected.add(descStr)
         }
 
-        // Sender addresses and plain-text URLs from both text and contentDescription.
         for (value in listOfNotNull(textStr, descStr)) {
             EMAIL_REGEX.findAll(value).forEach { emails.add(it.value) }
             URL_REGEX.findAll(value).forEach { urls.add(it.value) }
         }
 
-        // Hyperlinks embedded in text nodes (Gmail bodies, WebView content).
         (node.text as? Spanned)?.let { spanned ->
             spanned.getSpans(0, spanned.length, URLSpan::class.java).forEach { urls.add(it.url) }
         }
@@ -205,7 +202,7 @@ class FloatingBubbleService : Service() {
     private lateinit var bubbleView: View
     private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
 
-    private val BACKEND_URL = "https://ai-shield-backend-6o9v.onrender.com"
+    private val BACKEND_URL = "[https://ai-shield-backend-6o9v.onrender.com](https://ai-shield-backend-6o9v.onrender.com)"
     private var resultCard: View? = null
 
     private val autoDismissHandler = Handler(Looper.getMainLooper())
@@ -313,11 +310,9 @@ class FloatingBubbleService : Service() {
 
         serviceScope.launch(Dispatchers.IO) {
             try {
-                // Gmail is scanned as email; WhatsApp and Telegram chats are scanned as SMS-style text.
                 val isGmail = screenData.packageName == ShieldAccessibilityService.GMAIL_PACKAGE
                 val endpoint = if (isGmail) "$BACKEND_URL/predict/email" else "$BACKEND_URL/predict/sms"
 
-                // Accessibility-captured sender and hyperlinks come first; regex on the text fills any gaps.
                 val mergedUrls = LinkedHashSet<String>(screenData.urls)
                 val regexUrls = extractUrls(textToScan)
                 for (i in 0 until regexUrls.length()) mergedUrls.add(regexUrls.getString(i))
@@ -673,8 +668,7 @@ class VishingMonitorService : Service() {
     companion object {
         const val CHANNEL_ID = "vishing_monitor"
         const val NOTIFICATION_ID = 4107
-        // Same host as src/config.ts API_URL; keep the two in sync.
-        private const val API_BASE_URL = "https://ai-shield-backend-6o9v.onrender.com"
+        private const val API_BASE_URL = "[https://ai-shield-backend-6o9v.onrender.com](https://ai-shield-backend-6o9v.onrender.com)"
         private const val RESTART_DELAY_MS = 400L
         private const val ERROR_RESTART_DELAY_MS = 1500L
         private const val MIN_UTTERANCE_MS = 5000L
@@ -693,8 +687,6 @@ class VishingMonitorService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var inCall = false
     private var banner: View? = null
-
-    // Android third-party apps cannot read the active call's number without extra privileges.
     private val callerNumber = "unknown"
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -707,7 +699,6 @@ class VishingMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // startForeground must run before anything else, otherwise Android kills the service.
         try {
             startInForeground()
         } catch (_: SecurityException) {
@@ -765,8 +756,6 @@ class VishingMonitorService : Service() {
         }
     }
 
-    // ---- Call state -------------------------------------------------------
-
     private fun registerCallStateListener() {
         unregisterCallStateListener()
         try {
@@ -822,8 +811,6 @@ class VishingMonitorService : Service() {
         }
     }
 
-    // ---- Speech capture loop ---------------------------------------------
-
     private fun startListeningLoop() {
         if (recognizer == null) {
             if (!SpeechRecognizer.isRecognitionAvailable(this)) return
@@ -841,7 +828,6 @@ class VishingMonitorService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-            // Hints only: the recognizer decides where an utterance ends.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, MIN_UTTERANCE_MS)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, END_SILENCE_MS)
         }
@@ -891,8 +877,6 @@ class VishingMonitorService : Service() {
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
-    // ---- Backend audit ---------------------------------------------------
-
     private fun analyzeTranscript(transcript: String) {
         serviceScope.launch(Dispatchers.IO) {
             try {
@@ -933,12 +917,9 @@ class VishingMonitorService : Service() {
                     conn.disconnect()
                 }
             } catch (_: Exception) {
-                // A failed chunk is skipped; the loop keeps listening.
             }
         }
     }
-
-    // ---- Overlay banner --------------------------------------------------
 
     @Suppress("DEPRECATION")
     private fun showBanner(score: Int, level: String, reasons: List<String>) {
@@ -1084,6 +1065,3 @@ class VishingMonitorService : Service() {
 
   return config;
 };
-```[cite: 6, 7]
-
-Dono files update karke APK build kar lo—ab result card 5 seconds baad apne aap dismiss ho jayega, aur agar pehle hi `CLOSE` daba diya ya naya scan aaya toh timer clean tarike se reset/cancel ho jayega[cite: 6, 7].
