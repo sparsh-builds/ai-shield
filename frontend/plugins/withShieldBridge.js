@@ -43,7 +43,7 @@ module.exports = function withShieldBridge(config) {
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds"
     android:canRetrieveWindowContent="true"
-    android:packageNames="com.google.android.gm,com.google.android.apps.messaging,com.samsung.android.messaging,com.whatsapp,com.whatsapp.w4b,org.telegram.messenger"
+    android:packageNames="com.google.android.gm,com.google.android.apps.messaging,com.samsung.android.messaging,com.android.mms,com.whatsapp,com.whatsapp.w4b,org.telegram.messenger"
     android:notificationTimeout="100" />
 `,
         'utf8'
@@ -1011,6 +1011,7 @@ class VishingMonitorService : Service() {
     manifest['uses-permission'] = manifest['uses-permission'] || [];
     const perms = [
       'android.permission.SYSTEM_ALERT_WINDOW',
+      'android.permission.FOREGROUND_SERVICE',
       'android.permission.INTERNET',
       'android.permission.VIBRATE',
       'android.permission.RECORD_AUDIO',
