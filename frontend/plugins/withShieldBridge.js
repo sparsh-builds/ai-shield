@@ -37,7 +37,7 @@ module.exports = function withShieldBridge(config) {
       fs.writeFileSync(
         path.join(xmlDir, 'accessibility_service_config.xml'),
         `<?xml version="1.0" encoding="utf-8"?>
-<accessibility-service xmlns:android="[http://schemas.android.com/apk/res/android](http://schemas.android.com/apk/res/android)"
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/accessibility_service_description"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
@@ -102,7 +102,11 @@ class ShieldAccessibilityService : AccessibilityService() {
             ?: return ScreenContent("", "", emptyList(), "", emptyList())
 
         val pkg = activeRoot.packageName?.toString() ?: ""
-        if (pkg == "com.android.systemui" || pkg == "com.aishield") {
+        if (
+            pkg == "com.android.systemui" ||
+            pkg == "com.aishield" ||
+            pkg.contains("launcher", ignoreCase = true)
+        ) {
             return ScreenContent(pkg, "", emptyList(), "", emptyList())
         }
 
@@ -202,7 +206,7 @@ class FloatingBubbleService : Service() {
     private lateinit var bubbleView: View
     private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
 
-    private val BACKEND_URL = "[https://ai-shield-backend-6o9v.onrender.com](https://ai-shield-backend-6o9v.onrender.com)"
+    private val BACKEND_URL = "https://ai-shield-backend-6o9v.onrender.com"
     private var resultCard: View? = null
 
     private val autoDismissHandler = Handler(Looper.getMainLooper())
@@ -668,7 +672,7 @@ class VishingMonitorService : Service() {
     companion object {
         const val CHANNEL_ID = "vishing_monitor"
         const val NOTIFICATION_ID = 4107
-        private const val API_BASE_URL = "[https://ai-shield-backend-6o9v.onrender.com](https://ai-shield-backend-6o9v.onrender.com)"
+        private const val API_BASE_URL = "https://ai-shield-backend-6o9v.onrender.com"
         private const val RESTART_DELAY_MS = 400L
         private const val ERROR_RESTART_DELAY_MS = 1500L
         private const val MIN_UTTERANCE_MS = 5000L
