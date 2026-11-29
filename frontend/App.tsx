@@ -354,24 +354,39 @@ export default function App() {
     const asset = picked.assets[0];
     setAudioLoading(true);
     try {
+      const normalizedUri =
+        Platform.OS === 'android' && !asset.uri.startsWith('file://')
+          ? `file://${asset.uri}`
+          : asset.uri;
+
       const formData = new FormData();
       formData.append('callerNumber', sender.trim() || 'unknown');
       formData.append('file', {
-        uri: asset.uri,
+        uri: normalizedUri,
         name: asset.name || 'call_recording.m4a',
         type: asset.mimeType || 'audio/mp4',
-      } as unknown as Blob);
+      } as any);
 
-      const response = await fetch(`${BACKEND_URL}/predict/vishing/audio`, {
-        method: 'POST',
-        body: formData,
+      const data: any = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${BACKEND_URL}/predict/vishing/audio`);
+        xhr.timeout = 60000;
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              resolve(JSON.parse(xhr.responseText));
+            } catch {
+              reject(new Error('Invalid JSON response from server'));
+            }
+          } else {
+            reject(new Error(`HTTP ${xhr.status}: ${xhr.responseText || 'Upload failed'}`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error while uploading audio'));
+        xhr.ontimeout = () => reject(new Error('Audio upload timed out (60s)'));
+        xhr.send(formData);
       });
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const data = await response.json();
       const transcriptText = data.transcript || bodyText;
       if (data.transcript) setBodyText(data.transcript);
       setResult(data);
@@ -599,7 +614,10 @@ export default function App() {
                   </Text>
                 ))}
                 {entityInfo.webEvidence.map((ev, i) => (
-                  <View key={i} style={[styles.urlItem, { flexDirection: 'column', alignItems: 'flex-start', marginTop: 6 }]}>
+                  <View
+                    key={i}
+                    style={[styles.urlItem, { flexDirection: 'column', alignItems: 'flex-start', marginTop: 6 }]}
+                  >
                     <Text style={styles.historyMeta}>{ev.title}</Text>
                     <Text style={styles.historyPreview}>{ev.snippet}</Text>
                   </View>
@@ -668,7 +686,9 @@ export default function App() {
           {(scanMode === 'email' || scanMode === 'voice') && (
             <TextInput
               style={styles.input}
-              placeholder={scanMode === 'email' ? 'Sender (e.g. alert@hdfc-update.xyz)' : 'Caller Number (e.g. +91-98...)'}
+              placeholder={
+                scanMode === 'email' ? 'Sender (e.g. alert@hdfc-update.xyz)' : 'Caller Number (e.g. +91-98...)'
+              }
               placeholderTextColor="#64748B"
               value={sender}
               onChangeText={setSender}
