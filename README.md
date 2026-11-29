@@ -1,99 +1,110 @@
-# 🛡️ AI Shield (PhishGuard) — Real-Time Android Phishing & Smishing Defense
+# AI-Shield: Real-Time Omni-Channel Phishing, Smishing & Vishing Defense
 
-**AI Shield** is a real-time mobile threat detection system that protects Android users from **Phishing (Emails)** and **Smishing (SMS)** attacks directly on their screen. Using an Android **Accessibility Service** paired with a system-wide **Floating Overlay Bubble**, users can scan suspicious messages with a single tap—without copying text or switching apps.
+AI-Shield is a real-time multi-channel cyber threat detection and response system designed to protect users across **Emails, SMS, Instant Messaging (WhatsApp/Telegram), UPI Payment Links ("Quishing"), and Live Voice Calls ("Vishing")**.
 
----
-
-## 🏗️ System Architecture
-
-```text
-┌─────────────────────────────────────────────────────────────────┐
-│                    ANDROID APP (React Native + Kotlin)          │
-│  ┌─────────────────────────┐    ┌────────────────────────────┐  │
-│  │ ShieldAccessibilitySvc  │───▶│   FloatingBubbleService    │  │
-│  │ (Live Screen Scraper)   │    │ (1-Tap Overlay & Alert UI) │  │
-│  └─────────────────────────┘    └─────────────┬──────────────┘  │
-└───────────────────────────────────────────────┼─────────────────┘
-                                                │ HTTP / JSON (REST)
-                                                ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                   FASTAPI ML ENGINE (Python)                    │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌───────────────┐  │
-│  │ Sender Spoofing  │  │  URL Heuristics  │  │ TF-IDF + SVM/ │  │
-│  │  Domain Check    │  │ (IP, TLD, Short) │  │ LogReg Models │  │
-│  └────────┬─────────┘  └────────┬─────────┘  └───────┬───────┘  │
-│           └─────────────────────┼────────────────────┘          │
-│                                 ▼                               │
-│                  Multimodal Risk Score (0 - 100)                │
-└─────────────────────────────────────────────────────────────────┘
-```
+Unlike traditional static spam filters or caller-ID directories, AI-Shield fuses **machine learning text classifiers** with **adversarial normalization, sender spoofing checks, URL/UPI heuristic analysis, and social-engineering intent rules** to deliver explainable risk scores (`1–99`), on-screen overlay alerts, and instant cybercrime reporting workflows.
 
 ---
 
-## 📂 Repository Structure
+## Key Capabilities
+
+- **Omni-Channel Threat Engine (FastAPI + Scikit-Learn):**
+  - **Email Phishing (`/predict/email` & `/predict/email/batch`):** Detects brand/domain spoofing (HDFC, SBI, ICICI, Paytm, PhonePe, Google, Microsoft, Apple, Amazon, Netflix, PayPal), mail-client spam banners, and credential-harvesting lures.
+  - **SMS & Messaging Smishing (`/predict/sms` & `/predict/message`):** Classifies messages into `HAM`, `SPAM`, or `SMISHING`, flags forwarded chains, international/unsaved senders, and prepaid task scams.
+  - **Live Call Vishing (`/predict/vishing`):** Analyzes call transcripts for *Digital Arrest*, fake TRAI/CBI/Cyber Crime coercion, OTP/UPI PIN extraction, and suspicious international/telemarketer caller prefixes.
+- **URL & UPI "Quishing" Inspection:**
+  - Flags direct IPv4 URLs, URL shorteners (`bit.ly`, `tinyurl.com`, `t.co`, etc.), punycode (`xn--`) homograph attacks, excessive subdomain nesting, disposable TLDs (`.xyz`, `.top`, `.click`, `.tk`, etc.), unencrypted HTTP links, and `upi://pay?` payment traps with pre-filled amounts or deceptive refund/KYC handles.
+- **Android Native Overlay & Accessibility Bridge (`withShieldBridge.js`):**
+  - **`ShieldAccessibilityService`:** Extracts on-screen text, sender email addresses, and embedded hyperlinks from Gmail, SMS, WhatsApp, and Telegram while ignoring launcher/SystemUI screens.
+  - **`FloatingBubbleService`:** Provides a draggable on-screen audit bubble that scans active app content and displays a color-coded risk card (`SAFE`, `SUSPICIOUS`, `HIGH RISK`) with haptic/audio cues and a 5-second auto-dismiss timer.
+  - **`VishingMonitorService`:** Foreground call-monitoring service using `SpeechRecognizer` to detect high-risk scam cues during active calls.
+- **User Protection & Response Workflows (`App.tsx`):**
+  - Interactive sandbox with **Email**, **SMS**, and **Voice** modes plus one-tap demo presets.
+  - Persistent audit history and trusted family guardian contact storage via `AsyncStorage`.
+  - One-tap threat evidence copy, direct **1930** cybercrime helpline dialing, **Sanchar Saathi Chakshu** portal access, and pre-filled **Family Guardian SMS alerts**.
+
+---
+
+## Project Architecture
 
 ```text
 ai-shield/
-├── .github/workflows/       # Automated CI/CD cloud APK build (build-apk.yml)
-├── ml/                      # Active ML inference server, models & training scripts
-│   ├── models/              # Serialized .joblib vectorizers, classifiers & meta.json
-│   ├── main.py              # Active FastAPI server & multimodal risk fusion engine
-│   ├── preprocess.py        # Text normalization & feature cleaning pipeline
-│   └── requirements.txt     # Pinned Python dependencies (scikit-learn==1.6.1)
-├── backend/                 # Modular FastAPI structure & Gmail MIME parser
-│   └── app/parser.py        # Base64 & HTML MIME-part extractor
-├── frontend/                # React Native (TypeScript) + Custom Kotlin Modules
-│   ├── App.tsx              # Main Dashboard & Permission Control UI
-│   ├── src/                 # API client & backend IP configuration
-│   └── android/app/src/main/
-│       ├── AndroidManifest.xml
-│       ├── res/xml/accessibility_service_config.xml
-│       └── java/com/aishield/
-│           ├── MainApplication.kt
-│           ├── ShieldPackage.kt
-│           ├── ShieldBridgeModule.kt
-│           ├── ShieldAccessibilityService.kt
-│           └── FloatingBubbleService.kt
-├── README.md                # Project Architecture & Overview
-└── SETUP.md                 # Step-by-Step Installation, Build & Testing Guide
+├── ml/
+│   ├── main.py              # FastAPI inference & multi-signal fusion engine
+│   ├── preprocess.py        # Text cleaning and normalization utilities
+│   ├── train_sms.py         # SMS multi-class decision logic
+│   ├── test_main.py         # Automated pytest suite (API, rules, URL/UPI, edge cases)
+│   └── models/              # Trained joblib vectorizers, classifiers & metadata
+└── frontend/
+    ├── App.tsx              # React Native UI, sandbox, history & 1930/guardian actions
+    └── plugins/
+        └── withShieldBridge.js  # Expo config plugin generating native Kotlin services
 ```
 
 ---
 
-## 🧠 Multimodal Risk Scoring Engine
+## Fusion Scoring Pipeline
 
-The FastAPI backend (`ml/main.py`) evaluates every scanned message across three independent threat signals:
+AI-Shield combines multiple independent risk signals into a bounded risk score (`1–99`) and tier (`LOW`, `MEDIUM`, `HIGH`):
 
-$$\text{Score} = (\text{ML\_Probability} \times 45) + (\text{Worst\_URL\_Score} \times 35) + (\text{Sender\_Penalty} \times 20) + (\text{Intent\_Rule\_Boost} \times 40)$$
-
-1. **NLP Classifier (`45` points):** TF-IDF vectorization paired with trained Linear/SVM classifiers (`email-v1.0` & `sms-v1.0`) trained on phishing and spam corpora.
-2. **URL & Domain Heuristics (`35` points):** Flags raw IP URLs, suspicious TLDs (`.xyz`, `.top`, `.tk`, `.click`), URL shorteners (`bit.ly`, `tinyurl`), and credential-harvesting paths.
-3. **Sender Spoofing Check (`20` points):** Cross-checks brand mentions (SBI, HDFC, ICICI, Paytm, Amazon, etc.) against official sender domains.
-4. **Intent Rules (`40` points, capped at `0.60`):** Phrase rules for KYC/account pressure, OTP or credential requests, prize lures and APK-install prompts. Each reason names the phrase that matched.
-   * **Hard Override Rules:** A spoofed sender or a critical URL together with an ML probability or rule boost $\ge 0.25$ raises the score to at least $84$ (**HIGH RISK**). A high-risk URL with a rule boost $\ge 0.25$ raises it to at least $72$.
-   * **Event Cap:** Event or newsletter wording with no URL, sender or rule signals is capped at $24$.
-   * **Tiers:** `HIGH` $\ge 70$ (PHISHING), `MEDIUM` $35$–$69$ (SUSPICIOUS), `LOW` $< 35$ (SAFE).
-   * **Reasons:** Each result returns up to 4 message-specific reasons. SAFE results list what was checked and passed (sender domain, links, absence of OTP/KYC pressure). Risky results list the signals that fired, with the link or phrase quoted.
-
-## 🔐 Permissions
-
-- **Display over other apps** (`SYSTEM_ALERT_WINDOW`): needed for the floating bubble.
-- **Accessibility Service:** reads on-screen text only in Gmail, Google Messages and Samsung Messages (restricted with `packageNames` in `accessibility_service_config.xml`).
-- **Internet** and **Vibrate:** normal permissions, granted at install.
-
-The app also supports manual copy-paste scanning, which needs none of the accessibility or overlay permissions.
+1. **ML Probability (`45%` weight):** Calibrated probability from trained Email (`email-v1.0`) or SMS/Text (`sms-v1.0`) classifiers after stripping UI noise and zero-width/obfuscated characters.
+2. **URL / UPI Heuristic Ratio (`35%` weight):** Worst threat score across all extracted URLs and `upi://pay` URIs.
+3. **Intent & Coercion Rules (`40%` boost):** Regex rules for KYC/account suspension, OTP/PIN/CVV requests, prize lures, APK/remote-access prompts (`AnyDesk`, `TeamViewer`), Digital Arrest coercion, and task scams.
+4. **Sender & Channel Context (`20%` penalty + channel boosts):** Brand-domain mismatch detection, forwarded message indicators, and international/VOIP caller prefixes.
+5. **Verified Safe Guardrails:** Caps scores for verified official domains and benign academic/event announcements when no malicious indicators are present.
 
 ---
 
-## ⚡ Quick Start
+## API Reference
 
-For complete step-by-step installation, APK generation, and mobile testing instructions, see **[SETUP.md](./SETUP.md)**.
+| Endpoint | Method | Description |
+| :--- | :--- | :--- |
+| `/health` | `GET` | Service status and loaded ML model versions |
+| `/predict/email` | `POST` | Analyzes email `subject`, `sender`, `body`, and `urls` |
+| `/predict/email/batch` | `POST` | Batch analysis for up to 50 emails |
+| `/predict/sms` | `POST` | Analyzes SMS `text` and returns `HAM` / `SPAM` / `SMISHING` probabilities |
+| `/predict/message` | `POST` | Analyzes WhatsApp/Telegram messages with `platform`, `sender`, and `isForwarded` context |
+| `/predict/vishing` | `POST` | Analyzes live call `transcript` and `callerNumber` for voice scam indicators |
 
 ---
 
-## 📋 Team Roadmap & Pending Enhancements
+## Setup & Local Execution
 
-- [ ] **Custom Floating Alert Card:** Upgrade `FloatingBubbleService.kt` from native Android `Toast` alerts to an interactive floating XML card overlay with **Dismiss** and **View Full Breakdown** actions.
-- [ ] **Gmail OAuth Full Inbox Sync:** Connect `frontend/src/api.ts` with Google Sign-In (`gmail.readonly` scope) for automated batch inbox scanning.
-- [ ] **Expanded Brand Dictionary:** Add additional Indian banking, UPI, and government portal domains to `PROTECTED_BRANDS` in `ml/main.py`.
-- [ ] **Cloud Backend Deployment:** Host the `ml/` FastAPI server on Render, Railway, or AWS EC2 so the mobile app works over cellular data without needing a local Wi-Fi IP.
+### 1. Backend & ML Engine (`ml/`)
+
+```bash
+# Activate virtual environment (Windows)
+venv\Scripts\activate
+
+# Install dependencies (if not already installed)
+pip install fastapi uvicorn scikit-learn joblib pydantic pytest httpx
+
+# Run automated test suite
+python -m pytest -v
+
+# Start FastAPI server locally
+cd ml
+uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+### 2. Quick API Verification (`Windows cmd.exe`)
+
+```cmd
+curl.exe -X POST "http://127.0.0.1:8000/predict/vishing" -H "Content-Type: application/json" -d "{\"callerNumber\": \"+92-3001234567\", \"transcript\": \"I am calling from Mumbai Police Cyber Crime. You are under digital arrest. Stay on call and share your OTP immediately.\"}"
+```
+
+### 3. Mobile Frontend (`frontend/`)
+
+```bash
+cd frontend
+npm install
+npx expo start
+```
+
+> **Note:** Native Android features (`FloatingBubbleService`, `ShieldAccessibilityService`, and `VishingMonitorService`) are wired via `frontend/plugins/withShieldBridge.js` and require an Android development/release build (`npx expo prebuild` / EAS / Gradle build) along with **Display over other apps**, **Accessibility**, **Microphone**, and **Phone State** permissions.
+
+---
+
+## Disclaimer
+
+AI-Shield is an assistive threat-detection tool built for educational and defensive security purposes. Always verify sensitive financial or legal requests independently through official bank or government channels.

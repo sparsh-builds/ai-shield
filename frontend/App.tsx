@@ -2,7 +2,11 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Clipboard,
+  Linking,
   NativeModules,
+  PermissionsAndroid,
+  Platform,
   SafeAreaView,
   ScrollView,
   StatusBar,
@@ -12,9 +16,17 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const { ShieldBridge } = NativeModules;
 const BACKEND_URL = 'https://ai-shield-backend-6o9v.onrender.com';
+
+const STORAGE_KEYS = {
+  HISTORY: '@aishield_audit_history_v1',
+  GUARDIAN_PHONE: '@aishield_guardian_phone_v1',
+};
+
+type ScanMode = 'email' | 'sms' | 'voice';
 
 interface ThreatUrl {
   url: string;
@@ -34,24 +46,46 @@ interface AuditResult {
   modelVersion?: string;
 }
 
-const PRESETS = [
+interface HistoryItem {
+  id: string;
+  mode: ScanMode;
+  preview: string;
+  score: number;
+  category: string;
+  time: string;
+}
+
+const PRESETS: Array<{
+  label: string;
+  mode: ScanMode;
+  sender: string;
+  subject: string;
+  text: string;
+}> = [
   {
-    label: 'Phishing Demo',
-    mode: 'email' as const,
+    label: 'Phishing',
+    mode: 'email',
     sender: 'HDFC Security <alert@hdfc-update.xyz>',
     subject: 'Urgent: Account Suspended - KYC Required',
     text: 'Immediate action required. Your account is blocked. Verify PAN via http://192.168.1.1/login',
   },
   {
-    label: 'Smishing Demo',
-    mode: 'sms' as const,
+    label: 'Smishing',
+    mode: 'sms',
     sender: '',
     subject: '',
     text: 'Dear Customer, your KYC has expired! Update immediately at bit.ly/kyc-verify or SIM will be blocked.',
   },
   {
-    label: 'Safe Notice',
-    mode: 'email' as const,
+    label: 'Vishing',
+    mode: 'voice',
+    sender: '+91-98110XXXXX',
+    subject: '',
+    text: 'Hello sir, I am calling from TRAI and Mumbai Cyber Crime branch. Your Aadhaar number is linked to an illegal parcel. Stay on call for digital arrest verification and share your OTP.',
+  },
+  {
+    label: 'Safe',
+    mode: 'email',
     sender: 'IIT Bombay Techfest <team@techfest.org>',
     subject: 'Weekend Workshop Schedule',
     text: 'Quick update from the Techfest team; we have uploaded the weekend workshop schedule on ca.techfest.org.',
@@ -60,19 +94,59 @@ const PRESETS = [
 
 export default function App() {
   const [bubbleActive, setBubbleActive] = useState(false);
+  const [vishingActive, setVishingActive] = useState(false);
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const [scanMode, setScanMode] = useState<'email' | 'sms'>('email');
+  const [scanMode, setScanMode] = useState<ScanMode>(PRESETS[0].mode);
   const [sender, setSender] = useState(PRESETS[0].sender);
   const [subject, setSubject] = useState(PRESETS[0].subject);
   const [bodyText, setBodyText] = useState(PRESETS[0].text);
+  const [guardianPhone, setGuardianPhone] = useState('');
   const [result, setResult] = useState<AuditResult | null>(null);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
 
   useEffect(() => {
+    loadPersistedState();
     checkServerHealth();
-    runAudit(PRESETS[0].mode, PRESETS[0].sender, PRESETS[0].subject, PRESETS[0].text);
+    runAudit(PRESETS[0].mode, PRESETS[0].sender, PRESETS[0].subject, PRESETS[0].text, false);
   }, []);
+
+  const loadPersistedState = async () => {
+    try {
+      const [savedHistory, savedGuardian] = await Promise.all([
+        AsyncStorage.getItem(STORAGE_KEYS.HISTORY),
+        AsyncStorage.getItem(STORAGE_KEYS.GUARDIAN_PHONE),
+      ]);
+      if (savedHistory) {
+        const parsed = JSON.parse(savedHistory);
+        if (Array.isArray(parsed)) setHistory(parsed);
+      }
+      if (savedGuardian) {
+        setGuardianPhone(savedGuardian);
+      }
+    } catch {
+      // Ignore storage read errors in restricted environments
+    }
+  };
+
+  const handleGuardianChange = async (val: string) => {
+    setGuardianPhone(val);
+    try {
+      await AsyncStorage.setItem(STORAGE_KEYS.GUARDIAN_PHONE, val);
+    } catch {
+      // Ignore storage write errors
+    }
+  };
+
+  const persistHistory = async (items: HistoryItem[]) => {
+    setHistory(items);
+    try {
+      await AsyncStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(items));
+    } catch {
+      // Ignore storage write errors
+    }
+  };
 
   const checkServerHealth = async () => {
     try {
@@ -90,7 +164,7 @@ export default function App() {
     }
 
     if (bubbleActive) {
-      ShieldBridge.stopFloatingBubble();
+      ShieldBridge.stopFloatingBubble?.();
       setBubbleActive(false);
       return;
     }
@@ -108,8 +182,56 @@ export default function App() {
       return;
     }
 
-    ShieldBridge.startFloatingBubble();
+    ShieldBridge.startFloatingBubble?.();
     setBubbleActive(true);
+  };
+
+  const toggleVishingGuard = async () => {
+    if (!ShieldBridge) {
+      Alert.alert('Native Bridge Error', 'ShieldBridge native module is not linked.');
+      return;
+    }
+
+    if (vishingActive) {
+      ShieldBridge.stopVishingMonitor?.();
+      setVishingActive(false);
+      return;
+    }
+
+    if (Platform.OS === 'android') {
+      const perms = await PermissionsAndroid.requestMultiple([
+        PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+        PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE,
+      ]);
+      const micGranted =
+        perms[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] === PermissionsAndroid.RESULTS.GRANTED;
+      const phoneGranted =
+        perms[PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE] === PermissionsAndroid.RESULTS.GRANTED;
+
+      if (!micGranted || !phoneGranted) {
+        Alert.alert(
+          'Permissions Required',
+          'Microphone and Phone State permissions are needed for live call vishing monitoring.'
+        );
+        return;
+      }
+    }
+
+    const hasOverlay = await ShieldBridge.checkOverlayPermission();
+    if (!hasOverlay) {
+      Alert.alert(
+        'Overlay Permission Required',
+        'Enable "Display over other apps" so live call scam alerts can appear on screen.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Open Settings', onPress: () => ShieldBridge.requestOverlayPermission() },
+        ]
+      );
+      return;
+    }
+
+    ShieldBridge.startVishingMonitor?.();
+    setVishingActive(true);
   };
 
   const openAccessibility = () => {
@@ -129,27 +251,42 @@ export default function App() {
     setSender(preset.sender);
     setSubject(preset.subject);
     setBodyText(preset.text);
-    runAudit(preset.mode, preset.sender, preset.subject, preset.text);
+    runAudit(preset.mode, preset.sender, preset.subject, preset.text, true);
   };
 
   const runAudit = async (
-    mode: 'email' | 'sms' = scanMode,
+    mode: ScanMode = scanMode,
     customSender: string = sender,
     customSubject: string = subject,
-    customBody: string = bodyText
+    customBody: string = bodyText,
+    recordHistory: boolean = true
   ) => {
     if (!customBody.trim()) {
-      Alert.alert('Empty Input', 'Enter email or SMS content to analyze.');
+      Alert.alert('Empty Input', 'Enter email, SMS, or call transcript text to analyze.');
       return;
     }
 
     setLoading(true);
     try {
-      const endpoint = mode === 'email' ? `${BACKEND_URL}/predict/email` : `${BACKEND_URL}/predict/sms`;
-      const payload =
-        mode === 'email'
-          ? { id: 'manual_audit', sender: customSender, subject: customSubject, body: customBody }
-          : { id: 'manual_sms', text: customBody };
+      let endpoint = `${BACKEND_URL}/predict/sms`;
+      let payload: Record<string, any> = { id: 'manual_sms', text: customBody };
+
+      if (mode === 'email') {
+        endpoint = `${BACKEND_URL}/predict/email`;
+        payload = {
+          id: 'manual_audit',
+          sender: customSender,
+          subject: customSubject,
+          body: customBody,
+        };
+      } else if (mode === 'voice') {
+        endpoint = `${BACKEND_URL}/predict/vishing`;
+        payload = {
+          id: 'manual_call',
+          transcript: customBody,
+          callerNumber: customSender.trim() || 'unknown',
+        };
+      }
 
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -164,11 +301,52 @@ export default function App() {
       const data: AuditResult = await response.json();
       setResult(data);
       setServerOnline(true);
+
+      if (recordHistory) {
+        const nextEntry: HistoryItem = {
+          id: `${Date.now()}`,
+          mode,
+          preview: customBody.trim().slice(0, 50) + (customBody.trim().length > 50 ? '...' : ''),
+          score: data.riskScore,
+          category: data.category,
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        };
+        setHistory((prev) => {
+          const updated = [nextEntry, ...prev.slice(0, 14)];
+          persistHistory(updated);
+          return updated;
+        });
+      }
     } catch (err: any) {
       Alert.alert('Engine Connection Error', err?.message || 'Unable to reach AI Shield ML Engine.');
     } finally {
       setLoading(false);
     }
+  };
+
+  const reportScam = (data: AuditResult) => {
+    const summary = `AI Shield Alert | Mode: ${scanMode.toUpperCase()} | Risk: ${data.riskScore}/100 (${data.category}) | Reasons: ${data.reasons.join('; ')} | Text: ${bodyText.trim()}`;
+    Clipboard.setString(summary);
+    Alert.alert(
+      'Threat Summary Copied',
+      'Details copied to clipboard. Call 1930 or open Sanchar Saathi Chakshu to report.',
+      [
+        { text: 'Call 1930', onPress: () => Linking.openURL('tel:1930') },
+        { text: 'Open Chakshu', onPress: () => Linking.openURL('https://sancharsaathi.gov.in/sfc/') },
+        { text: 'Cancel', style: 'cancel' },
+      ]
+    );
+  };
+
+  const sendGuardianSms = (data: AuditResult) => {
+    if (!guardianPhone.trim()) {
+      Alert.alert('Guardian Number Missing', 'Enter a trusted family contact number first.');
+      return;
+    }
+    const msg = encodeURIComponent(
+      `[AI SHIELD ALERT] High-risk ${scanMode.toUpperCase()} scam (${data.riskScore}/100, ${data.category}) detected. Reason: ${data.reasons[0] || 'Suspicious message/call'}`
+    );
+    Linking.openURL(`sms:${guardianPhone.trim()}?body=${msg}`);
   };
 
   const getScoreColor = (score: number) => {
@@ -187,7 +365,7 @@ export default function App() {
         <View style={styles.header}>
           <View>
             <Text style={styles.brandTitle}>AI SHIELD</Text>
-            <Text style={styles.brandSub}>Real-Time Phishing & Smishing Defense</Text>
+            <Text style={styles.brandSub}>Real-Time Phishing, Smishing & Vishing Defense</Text>
           </View>
           <View style={styles.statusGroup}>
             <View style={[styles.badge, { borderColor: serverOnline ? '#00F5A0' : '#FFB800' }]}>
@@ -200,14 +378,19 @@ export default function App() {
                 <Text style={[styles.badgeText, { color: '#05D9E8' }]}>BUBBLE ON</Text>
               </View>
             )}
+            {vishingActive && (
+              <View style={[styles.badge, { borderColor: '#00F5A0', marginTop: 4 }]}>
+                <Text style={[styles.badgeText, { color: '#00F5A0' }]}>VOICE GUARD ON</Text>
+              </View>
+            )}
           </View>
         </View>
 
-        {/* Live Overlay Control Card */}
+        {/* Live Overlay & Call Guard Card */}
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>ON-SCREEN OVERLAY SCANNER</Text>
+          <Text style={styles.sectionTitle}>ON-SCREEN & LIVE CALL PROTECTION</Text>
           <Text style={styles.helperText}>
-            Activate the floating scanner bubble to audit Gmail & SMS threads directly on-screen without copy-pasting.
+            Scan Gmail, SMS, WhatsApp & Telegram on-screen, or enable live call vishing monitoring for OTP and digital arrest threats.
           </Text>
 
           <TouchableOpacity
@@ -219,9 +402,30 @@ export default function App() {
             </Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.secondaryBtn} onPress={openAccessibility}>
+          <TouchableOpacity
+            style={[
+              styles.secondaryBtn,
+              vishingActive && { borderColor: '#00F5A0', backgroundColor: '#062E24' },
+            ]}
+            onPress={toggleVishingGuard}
+          >
+            <Text style={[styles.secondaryBtnText, vishingActive && { color: '#00F5A0' }]}>
+              {vishingActive ? 'STOP LIVE CALL VISHING GUARD' : 'ENABLE LIVE CALL VISHING GUARD'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={[styles.secondaryBtn, { marginTop: 8 }]} onPress={openAccessibility}>
             <Text style={styles.secondaryBtnText}>CONFIGURE ACCESSIBILITY SERVICE</Text>
           </TouchableOpacity>
+
+          <TextInput
+            style={[styles.input, { marginTop: 10, marginBottom: 0 }]}
+            placeholder="Trusted Family Guardian Number (optional, e.g. +9198...)"
+            placeholderTextColor="#64748B"
+            keyboardType="phone-pad"
+            value={guardianPhone}
+            onChangeText={handleGuardianChange}
+          />
         </View>
 
         {/* Risk Meter */}
@@ -244,7 +448,7 @@ export default function App() {
 
           {result && (
             <Text style={styles.metaLine}>
-              ML Confidence: {(result.mlProbability * 100).toFixed(1)}% • Engine: {result.modelVersion || 'v3.0'}
+              ML Confidence: {(result.mlProbability * 100).toFixed(1)}% • Engine: {result.modelVersion || 'v4.2.0'}
             </Text>
           )}
         </View>
@@ -275,6 +479,20 @@ export default function App() {
                 ))}
               </View>
             )}
+
+            {result.riskLevel === 'HIGH' && (
+              <View style={{ marginTop: 12 }}>
+                <TouchableOpacity style={styles.alertActionBtn} onPress={() => reportScam(result)}>
+                  <Text style={styles.alertActionText}>REPORT SCAM (1930 / CHAKSHU)</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.secondaryBtn, { marginTop: 8 }]}
+                  onPress={() => sendGuardianSms(result)}
+                >
+                  <Text style={styles.secondaryBtnText}>ALERT FAMILY GUARDIAN VIA SMS</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         )}
 
@@ -291,42 +509,46 @@ export default function App() {
           </View>
 
           <View style={styles.modeRow}>
-            <TouchableOpacity
-              style={[styles.modeBtn, scanMode === 'email' && styles.modeBtnActive]}
-              onPress={() => setScanMode('email')}
-            >
-              <Text style={[styles.modeText, scanMode === 'email' && styles.modeTextActive]}>EMAIL MODE</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.modeBtn, scanMode === 'sms' && styles.modeBtnActive]}
-              onPress={() => setScanMode('sms')}
-            >
-              <Text style={[styles.modeText, scanMode === 'sms' && styles.modeTextActive]}>SMS MODE</Text>
-            </TouchableOpacity>
+            {(['email', 'sms', 'voice'] as ScanMode[]).map((m) => (
+              <TouchableOpacity
+                key={m}
+                style={[styles.modeBtn, scanMode === m && styles.modeBtnActive]}
+                onPress={() => setScanMode(m)}
+              >
+                <Text style={[styles.modeText, scanMode === m && styles.modeTextActive]}>
+                  {m.toUpperCase()} MODE
+                </Text>
+              </TouchableOpacity>
+            ))}
           </View>
 
+          {(scanMode === 'email' || scanMode === 'voice') && (
+            <TextInput
+              style={styles.input}
+              placeholder={scanMode === 'email' ? 'Sender (e.g. alert@hdfc-update.xyz)' : 'Caller Number (e.g. +91-98...)'}
+              placeholderTextColor="#64748B"
+              value={sender}
+              onChangeText={setSender}
+            />
+          )}
+
           {scanMode === 'email' && (
-            <>
-              <TextInput
-                style={styles.input}
-                placeholder="Sender (e.g. alert@hdfc-update.xyz)"
-                placeholderTextColor="#64748B"
-                value={sender}
-                onChangeText={setSender}
-              />
-              <TextInput
-                style={styles.input}
-                placeholder="Subject"
-                placeholderTextColor="#64748B"
-                value={subject}
-                onChangeText={setSubject}
-              />
-            </>
+            <TextInput
+              style={styles.input}
+              placeholder="Subject"
+              placeholderTextColor="#64748B"
+              value={subject}
+              onChangeText={setSubject}
+            />
           )}
 
           <TextInput
             style={[styles.input, styles.textArea]}
-            placeholder="Paste suspicious email or SMS body here..."
+            placeholder={
+              scanMode === 'voice'
+                ? 'Paste call transcript here...'
+                : 'Paste suspicious email, SMS, or chat text here...'
+            }
             placeholderTextColor="#64748B"
             multiline
             value={bodyText}
@@ -337,6 +559,28 @@ export default function App() {
             <Text style={styles.auditBtnText}>RUN DEEP THREAT AUDIT</Text>
           </TouchableOpacity>
         </View>
+
+        {/* Recent Audit History */}
+        {history.length > 0 && (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>RECENT AUDITS ({history.length})</Text>
+            {history.map((item) => (
+              <View key={item.id} style={styles.historyRow}>
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={styles.historyMeta}>
+                    {item.mode.toUpperCase()} • {item.time}
+                  </Text>
+                  <Text style={styles.historyPreview} numberOfLines={1}>
+                    {item.preview}
+                  </Text>
+                </View>
+                <Text style={[styles.historyScore, { color: getScoreColor(item.score) }]}>
+                  {item.score}/100
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -393,6 +637,13 @@ const styles = StyleSheet.create({
     borderColor: '#334155',
   },
   secondaryBtnText: { color: '#E2E8F0', fontSize: 12, fontWeight: '700', letterSpacing: 0.6 },
+  alertActionBtn: {
+    backgroundColor: '#FF2A6D',
+    paddingVertical: 11,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  alertActionText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800', letterSpacing: 0.6 },
   gaugeCard: { alignItems: 'center', marginVertical: 10 },
   scoreRing: {
     width: 164,
@@ -428,14 +679,15 @@ const styles = StyleSheet.create({
   },
   urlText: { flex: 1, fontSize: 12, color: '#CBD5E1', marginRight: 8 },
   urlBadge: { fontSize: 11, fontWeight: '700' },
-  presetRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 },
+  presetRow: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: 12 },
   presetChip: {
-    flex: 1,
     backgroundColor: '#1E293B',
     paddingVertical: 8,
+    paddingHorizontal: 10,
     borderRadius: 8,
     alignItems: 'center',
-    marginHorizontal: 3,
+    marginRight: 6,
+    marginBottom: 6,
   },
   presetText: { color: '#38BDF8', fontSize: 11, fontWeight: '700' },
   modeRow: { flexDirection: 'row', marginBottom: 10 },
@@ -469,4 +721,15 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   auditBtnText: { color: '#05D9E8', fontSize: 13, fontWeight: '800', letterSpacing: 0.8 },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1E293B',
+  },
+  historyMeta: { color: '#64748B', fontSize: 10, fontWeight: '700' },
+  historyPreview: { color: '#E2E8F0', fontSize: 12, marginTop: 2 },
+  historyScore: { fontSize: 12, fontWeight: '800' },
 });
