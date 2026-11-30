@@ -66,7 +66,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ----------------- GMAIL / MESSAGING UI NOISE STRIPPER -----------------
 GMAIL_SPAM_BANNER_REGEX = re.compile(
     r"why is this message in spam\??|this message is similar to messages that were identified as spam in the past\.?",
     re.IGNORECASE,
@@ -93,7 +92,6 @@ def strip_app_ui_noise(text: str) -> tuple[str, bool]:
     return cleaned.strip(), has_gmail_spam_banner
 
 
-# ----------------- ADVERSARIAL OBFUSCATION NORMALIZER -----------------
 def normalize_adversarial_text(text: str) -> str:
     cleaned = re.sub(r"[\u200b-\u200f\ufeff]", "", text or "")
     cleaned = re.sub(
@@ -104,7 +102,6 @@ def normalize_adversarial_text(text: str) -> str:
     return cleaned
 
 
-# ----------------- SENDER SPOOFING & OFFICIAL DOMAIN GUARD -----------------
 PROTECTED_BRANDS = {
     "google": ["google.com", "gmail.com"],
     "microsoft": ["microsoft.com", "outlook.com", "office.com"],
@@ -155,7 +152,6 @@ def inspect_sender_spoofing(sender_raw: str) -> tuple[float, List[str], bool]:
     return penalty, reasons, verified_official
 
 
-# ----------------- FULL-HOSTNAME URL & UPI QR ("QUISHING") ENGINE -----------------
 URL_REGEX = re.compile(
     r"(?:https?://)?(?:www\.)?(?:\d{1,3}(?:\.\d{1,3}){3}|(?:[a-zA-Z0-9-]+\.)+(?:co\.in|co\.uk|gov\.in|com|in|xyz|top|click|tk|ml|ga|cf|gq|work|zip|net|org|info|site|online|ly|co|gl|gd|edu)(?![a-zA-Z0-9_-]))(?:/[^\s<>\"')]*)?",
     re.IGNORECASE,
@@ -274,7 +270,6 @@ def analyze_urls(text: str, external_urls: Optional[List[str]] = None):
     return reports, worst_ratio
 
 
-# ----------------- MULTI-CHANNEL INTENT & SOCIAL ENGINEERING RULES -----------------
 INTENT_RULES = [
     (
         r"\b(kyc|pan card|aadhaar|account blocked|account suspended|verify your account|reactivate)\b",
@@ -320,7 +315,6 @@ def analyze_intent_rules(text_lower: str) -> tuple[float, List[str]]:
     return min(0.65, boost), triggers
 
 
-# ----------------- MESSAGE-SPECIFIC REASONS -----------------
 def build_reasons(
     tier: str,
     sender_reasons: List[str],
@@ -367,7 +361,6 @@ def build_reasons(
     return list(dict.fromkeys(reasons))[:MAX_REASONS]
 
 
-# ----------------- FUSION FORMULATION -----------------
 def fuse_signals(
     item_id: str,
     text: str,
@@ -456,7 +449,6 @@ def fuse_signals(
     return result
 
 
-# ----------------- REQUEST SCHEMAS -----------------
 class EmailRequest(BaseModel):
     id: Optional[str] = Field(default="msg_001", max_length=128)
     subject: Optional[str] = Field(default="", max_length=2000)
@@ -495,7 +487,6 @@ class EntityVerifyRequest(BaseModel):
     url: Optional[str] = Field(default="", max_length=1000)
 
 
-# ----------------- AUDIO & WEB VERIFICATION HELPERS -----------------
 async def _transcribe_audio_file(tmp_path: str) -> str:
     api_key = os.getenv("OPENAI_API_KEY")
     if api_key:
@@ -552,7 +543,6 @@ async def _search_web_snippets(query: str, max_items: int = 3) -> List[Dict[str,
         return []
 
 
-# ----------------- ENDPOINTS -----------------
 @app.get("/health")
 def health():
     if "email_meta" not in artifacts or "sms_meta" not in artifacts:
@@ -764,7 +754,7 @@ async def verify_entity(req: EntityVerifyRequest):
 
     low = req.text.lower()
     scam_type = "Social Engineering / Scam Check"
-    if any(w in low for w in ["otp", "pin", "cvv", "kyc", "aadhaar", "pan"]):
+    if any(w in low for w in ["otp", "pin", "cvv", "kyc", "pan"]):
         scam_type = "KYC / Credential Phishing"
     elif any(w in low for w in ["digital arrest", "cyber crime", "police", "cbi", "trai", "parcel"]):
         scam_type = "Authority / Digital Arrest Impersonation"
